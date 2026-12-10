@@ -13,10 +13,12 @@ pub struct WebhookPageProps {
 #[component]
 pub fn WebhookPage(WebhookPageProps { webhook_id }: &WebhookPageProps) -> Html {
     let webhook = use_state(|| None::<Webhook>);
+    // Bumped after a settings change to re-run the fetch effect.
+    let reload = use_state(|| 0u32);
     {
         let webhook = webhook.clone();
         let webhook_id = webhook_id.clone();
-        use_effect_with(webhook_id.clone(), move |_| {
+        use_effect_with((webhook_id.clone(), *reload), move |_| {
             let webhook = webhook.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 let resp = Request::get(&format!("/api/webhooks/{}", webhook_id))
@@ -54,7 +56,12 @@ pub fn WebhookPage(WebhookPageProps { webhook_id }: &WebhookPageProps) -> Html {
         <>
             {
                 if let Some(webhook) = webhook.as_ref() {
-                    html! { <WebhookDetails webhook={webhook.clone()} /> }
+                    let on_updated = {
+                        let reload = reload.clone();
+                        Callback::from(move |_: ()| reload.set(*reload + 1))
+                    };
+
+                    html! { <WebhookDetails webhook={webhook.clone()} {on_updated} /> }
                 } else {
                     html! {}
                 }

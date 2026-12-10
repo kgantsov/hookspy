@@ -1,11 +1,93 @@
 use chrono::TimeZone;
 use chrono_humanize::HumanTime;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use yew::prelude::*;
 use yew_router::prelude::Link;
 
 use crate::hooks::use_clock_tick;
 use crate::routes::Route;
+
+/// What the endpoint does to a request the fault applies to. Mirrors
+/// `model::webhook::FaultAction` on the backend.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FaultAction {
+    #[default]
+    None,
+    Status,
+    Drop,
+}
+
+impl FaultAction {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            FaultAction::None => "none",
+            FaultAction::Status => "status",
+            FaultAction::Drop => "drop",
+        }
+    }
+
+    pub fn from_value(value: &str) -> Self {
+        match value {
+            "status" => FaultAction::Status,
+            "drop" => FaultAction::Drop,
+            _ => FaultAction::None,
+        }
+    }
+}
+
+/// Mirrors `model::webhook::FaultConfig` on the backend.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct FaultConfig {
+    pub enabled: bool,
+    pub probability: u8,
+    pub delay_ms: u64,
+    pub action: FaultAction,
+    pub status_code: u16,
+}
+
+impl Default for FaultConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            probability: 100,
+            delay_ms: 0,
+            action: FaultAction::None,
+            status_code: 500,
+        }
+    }
+}
+
+impl FaultConfig {
+    /// Compact description for the badge shown next to the webhook name.
+    pub fn summary_label(&self) -> String {
+        let mut parts = Vec::new();
+
+        match self.action {
+            FaultAction::None => {}
+            FaultAction::Status => parts.push(self.status_code.to_string()),
+            FaultAction::Drop => parts.push("drop".to_string()),
+        }
+
+        if self.delay_ms > 0 {
+            if self.delay_ms.is_multiple_of(1000) {
+                parts.push(format!("{}s delay", self.delay_ms / 1000));
+            } else {
+                parts.push(format!("{}ms delay", self.delay_ms));
+            }
+        }
+
+        if parts.is_empty() {
+            parts.push("no-op".to_string());
+        }
+
+        if self.probability < 100 {
+            parts.push(format!("{}%", self.probability));
+        }
+
+        parts.join(" · ")
+    }
+}
 
 #[derive(Clone, PartialEq, Deserialize)]
 pub struct Webhook {
@@ -14,6 +96,8 @@ pub struct Webhook {
     pub url: String,
     pub created_at: String,
     pub has_unread: bool,
+    #[serde(default)]
+    pub fault: FaultConfig,
 }
 
 #[derive(Properties, PartialEq)]

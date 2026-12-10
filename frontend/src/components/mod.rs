@@ -6,3 +6,4 @@ pub mod webhook_details;
 pub mod webhook_list;
 pub mod webhook_request_details;
 pub mod webhook_request_list;
+pub mod webhook_settings_modal;

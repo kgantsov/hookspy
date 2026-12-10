@@ -40,6 +40,11 @@ fn request_matches(request: &WebhookRequest, query: &str) -> bool {
         || request.body.to_lowercase().contains(q.as_str())
         || request.headers.to_lowercase().contains(q.as_str())
         || request
+            .fault_applied
+            .as_deref()
+            .map(|f| f.to_lowercase().contains(q.as_str()))
+            .unwrap_or(false)
+        || request
             .caller_ip
             .as_deref()
             .map(|ip| ip.to_lowercase().contains(q.as_str()))

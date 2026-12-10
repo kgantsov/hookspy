@@ -1,7 +1,7 @@
 use axum::{
     http::{header, StatusCode, Uri},
     response::IntoResponse,
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post},
     Router,
 };
 use clap::Parser;
@@ -16,7 +16,7 @@ use utoipa_swagger_ui::SwaggerUi;
 
 use hookspy::handlers::webhook::{
     create_webhook, delete_webhook, delete_webhook_requests, get_webhook, get_webhook_requests,
-    list_webhooks, receive_webhook,
+    list_webhooks, receive_webhook, update_webhook,
 };
 use hookspy::model::db::init_db;
 use hookspy::notification::notification::Notification;
@@ -63,6 +63,7 @@ async fn static_handler(uri: Uri) -> impl IntoResponse {
         hookspy::handlers::webhook::list_webhooks,
         hookspy::handlers::webhook::get_webhook,
         hookspy::handlers::webhook::delete_webhook,
+        hookspy::handlers::webhook::update_webhook,
         hookspy::handlers::webhook::delete_webhook_requests,
         hookspy::handlers::webhook::receive_webhook,
         hookspy::handlers::webhook::get_webhook_requests,
@@ -74,7 +75,10 @@ async fn static_handler(uri: Uri) -> impl IntoResponse {
             hookspy::model::stats::Stats,
             hookspy::model::stats::UserWebhookStats,
             hookspy::model::webhook::Webhook,
+            hookspy::model::webhook::FaultConfig,
+            hookspy::model::webhook::FaultAction,
             hookspy::schema::webhook::CreateWebhookRequest,
+            hookspy::schema::webhook::UpdateWebhookRequest,
             hookspy::schema::webhook::WebhookRequest,
             hookspy::model::user::User,
             hookspy::handlers::error::ErrorBody,
@@ -180,6 +184,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/webhooks/:webhook_id", get(get_webhook))
         .route("/webhooks/:webhook_id", post(receive_webhook))
         .route("/webhooks/:webhook_id", delete(delete_webhook))
+        .route("/webhooks/:webhook_id", patch(update_webhook))
         .route(
             "/webhooks/:webhook_id/requests",
             delete(delete_webhook_requests),

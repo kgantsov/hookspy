@@ -18,6 +18,9 @@ pub struct WebhookRequest {
     pub received_at: String,
     pub caller_ip: Option<String>,
     pub duration_us: Option<u64>,
+    /// Present when fault injection altered the response to this request.
+    #[serde(default)]
+    pub fault_applied: Option<String>,
 }
 
 #[derive(Properties, PartialEq)]
@@ -185,6 +188,19 @@ pub fn WebhookRequestDetails(props: &WebhookRequestProps) -> Html {
                             { size_label.clone() }
                         </span>
                     </Tooltip>
+                    {
+                        if let Some(ref fault) = props.request.fault_applied {
+                            html! {
+                                <Tooltip text="Fault injection was applied to this request">
+                                    <span class="fault-badge">
+                                        { "⚡ " }{ fault.clone() }
+                                    </span>
+                                </Tooltip>
+                            }
+                        } else {
+                            html! {}
+                        }
+                    }
                     <span class="request-time">
                         {
                             match chrono::DateTime::parse_from_rfc3339(&props.request.received_at) {

@@ -54,5 +54,17 @@ pub async fn init_db(conn: &Connection) -> Result<(), turso::Error> {
         .await
         .ok(); // Ignore error if column already exists
 
+    // Per-webhook fault injection settings
+    for stmt in [
+        "ALTER TABLE webhooks ADD COLUMN fault_enabled INTEGER",
+        "ALTER TABLE webhooks ADD COLUMN fault_probability INTEGER",
+        "ALTER TABLE webhooks ADD COLUMN fault_delay_ms INTEGER",
+        "ALTER TABLE webhooks ADD COLUMN fault_action TEXT",
+        "ALTER TABLE webhooks ADD COLUMN fault_status_code INTEGER",
+        "ALTER TABLE webhook_requests ADD COLUMN fault_applied TEXT",
+    ] {
+        conn.execute(stmt, ()).await.ok(); // Ignore error if column already exists
+    }
+
     Ok(())
 }

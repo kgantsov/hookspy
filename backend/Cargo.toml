@@ -1,6 +1,6 @@
 [package]
 name = "hookspy"
-version = "0.9.3"
+version = "0.10.0"
 edition = "2021"
 
 [[bin]]
@@ -39,3 +39,4 @@ time = "0.3.44"
 anyhow = "1.0.100"
 utoipa = { version = "4", features = ["axum_extras"] }
 utoipa-swagger-ui = { version = "7", features = ["axum"] }
+rand = "0.10.5"

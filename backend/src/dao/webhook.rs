@@ -5,10 +5,39 @@ use uuid::Uuid;
 use crate::{
     model::{
         stats::{Stats, UserWebhookStats},
-        webhook::Webhook,
+        webhook::{FaultConfig, Webhook, MAX_FAULT_DELAY_MS},
     },
     schema::webhook::WebhookRequest,
 };
+
+/// Reads the five fault columns starting at `offset`. Rows written before the
+/// fault columns existed hold NULLs, so each one falls back to its default.
+fn fault_from_row(row: &turso::Row, offset: usize) -> anyhow::Result<FaultConfig> {
+    let defaults = FaultConfig::default();
+
+    let enabled: Option<i64> = row.get(offset)?;
+    let probability: Option<i64> = row.get(offset + 1)?;
+    let delay_ms: Option<i64> = row.get(offset + 2)?;
+    let action: Option<String> = row.get(offset + 3)?;
+    let status_code: Option<i64> = row.get(offset + 4)?;
+
+    Ok(FaultConfig {
+        enabled: enabled.unwrap_or(0) != 0,
+        probability: probability
+            .unwrap_or(defaults.probability as i64)
+            .clamp(0, 100) as u8,
+        delay_ms: delay_ms
+            .unwrap_or(defaults.delay_ms as i64)
+            .clamp(0, MAX_FAULT_DELAY_MS as i64) as u64,
+        action: action
+            .as_deref()
+            .map(FaultConfig::action_from_str)
+            .unwrap_or_default(),
+        status_code: status_code
+            .unwrap_or(defaults.status_code as i64)
+            .clamp(100, 599) as u16,
+    })
+}
 
 pub struct WebhookDao {
     pub domain: String,
@@ -28,9 +57,23 @@ impl WebhookDao {
         let id = Uuid::new_v4().to_string();
         let created_at = chrono::Utc::now().to_rfc3339();
 
+        let fault = FaultConfig::default();
+
         db.execute(
-            "INSERT INTO webhooks (id, user_id, name, created_at) VALUES (?, ?, ?, ?)",
-            turso::params![id.clone(), user_id, name, created_at.clone()],
+            "INSERT INTO webhooks (id, user_id, name, created_at, fault_enabled,
+                                   fault_probability, fault_delay_ms, fault_action, fault_status_code)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            turso::params![
+                id.clone(),
+                user_id,
+                name,
+                created_at.clone(),
+                fault.enabled as i64,
+                fault.probability as i64,
+                fault.delay_ms as i64,
+                fault.action_as_str(),
+                fault.status_code as i64
+            ],
         )
         .await?;
 
@@ -43,6 +86,7 @@ impl WebhookDao {
             created_at,
             last_seen_at: None,
             has_unread: false,
+            fault,
         })
     }
 
@@ -59,7 +103,9 @@ impl WebhookDao {
                             SELECT 1 FROM webhook_requests wr
                             WHERE wr.webhook_id = w.id
                             AND (w.last_seen_at IS NULL OR wr.received_at > w.last_seen_at)
-                        ) as has_unread
+                        ) as has_unread,
+                        w.fault_enabled, w.fault_probability, w.fault_delay_ms,
+                        w.fault_action, w.fault_status_code
                  FROM webhooks w WHERE w.user_id = ? AND w.id = ?",
                 turso::params![user_id, id],
             )
@@ -79,6 +125,7 @@ impl WebhookDao {
         let created_at: String = row.get(2)?;
         let last_seen_at: Option<String> = row.get(3)?;
         let has_unread: bool = row.get::<i64>(4)? != 0;
+        let fault = fault_from_row(&row, 5)?;
         let url = self.construct_url(&self.domain, &id);
 
         let webhook = Webhook {
@@ -88,6 +135,7 @@ impl WebhookDao {
             created_at,
             last_seen_at,
             has_unread,
+            fault,
         };
 
         Ok(webhook)
@@ -105,7 +153,9 @@ impl WebhookDao {
                             SELECT 1 FROM webhook_requests wr
                             WHERE wr.webhook_id = w.id
                             AND (w.last_seen_at IS NULL OR wr.received_at > w.last_seen_at)
-                        ) as has_unread
+                        ) as has_unread,
+                        w.fault_enabled, w.fault_probability, w.fault_delay_ms,
+                        w.fault_action, w.fault_status_code
                  FROM webhooks w WHERE w.user_id = ? ORDER BY w.created_at DESC LIMIT 100",
                 turso::params![user_id],
             )
@@ -119,6 +169,7 @@ impl WebhookDao {
             let created_at: String = row.get(2)?;
             let last_seen_at: Option<String> = row.get(3)?;
             let has_unread: bool = row.get::<i64>(4)? != 0;
+            let fault = fault_from_row(&row, 5)?;
             let url = self.construct_url(&self.domain, &id);
 
             let webhook = Webhook {
@@ -128,6 +179,7 @@ impl WebhookDao {
                 created_at,
                 last_seen_at,
                 has_unread,
+                fault,
             };
 
             webhooks.push(webhook);
@@ -172,6 +224,68 @@ impl WebhookDao {
         Ok(())
     }
 
+    pub async fn update_webhook_name(
+        &self,
+        db: turso::Connection,
+        user_id: &str,
+        webhook_id: &str,
+        name: &str,
+    ) -> anyhow::Result<()> {
+        db.execute(
+            "UPDATE webhooks SET name = ? WHERE id = ? AND user_id = ?",
+            turso::params![name, webhook_id, user_id],
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn update_fault_config(
+        &self,
+        db: turso::Connection,
+        user_id: &str,
+        webhook_id: &str,
+        fault: &FaultConfig,
+    ) -> anyhow::Result<()> {
+        db.execute(
+            "UPDATE webhooks SET fault_enabled = ?, fault_probability = ?, fault_delay_ms = ?,
+                                 fault_action = ?, fault_status_code = ?
+             WHERE id = ? AND user_id = ?",
+            turso::params![
+                fault.enabled as i64,
+                fault.probability as i64,
+                fault.delay_ms as i64,
+                fault.action_as_str(),
+                fault.status_code as i64,
+                webhook_id,
+                user_id
+            ],
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Fault settings for the public ingest path, which has no authenticated
+    /// user. Errors when the webhook does not exist.
+    pub async fn get_fault_config(
+        &self,
+        db: turso::Connection,
+        webhook_id: &str,
+    ) -> anyhow::Result<FaultConfig> {
+        let mut rows = db
+            .query(
+                "SELECT fault_enabled, fault_probability, fault_delay_ms, fault_action,
+                        fault_status_code
+                 FROM webhooks WHERE id = ?",
+                turso::params![webhook_id],
+            )
+            .await?;
+
+        match rows.next().await? {
+            Some(row) => fault_from_row(&row, 0),
+            None => Err(anyhow::anyhow!("webhook not found")),
+        }
+    }
+
     pub async fn delete_webhook(
         &self,
         db: turso::Connection,
@@ -187,6 +301,7 @@ impl WebhookDao {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn create_webhook_request(
         &self,
         db: turso::Connection,
@@ -195,6 +310,7 @@ impl WebhookDao {
         body: String,
         caller_ip: Option<String>,
         duration_us: Option<u64>,
+        fault_applied: Option<String>,
     ) -> anyhow::Result<WebhookRequest> {
         let id = uuid::Uuid::new_v4().to_string();
         let received_at = chrono::Utc::now().to_rfc3339();
@@ -212,7 +328,7 @@ impl WebhookDao {
         }
 
         db.execute(
-            "INSERT INTO webhook_requests (id, webhook_id, method, headers, body, received_at, caller_ip, duration_us) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO webhook_requests (id, webhook_id, method, headers, body, received_at, caller_ip, duration_us, fault_applied) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             turso::params![
                 id.clone(),
                 webhook_id.clone(),
@@ -221,7 +337,8 @@ impl WebhookDao {
                 body.clone(),
                 received_at.clone(),
                 caller_ip.clone(),
-                duration_us.map(|d| d as i64)
+                duration_us.map(|d| d as i64),
+                fault_applied.clone()
             ],
         )
         .await?;
@@ -235,6 +352,7 @@ impl WebhookDao {
             received_at,
             caller_ip,
             duration_us,
+            fault_applied,
         })
     }
 
@@ -247,7 +365,7 @@ impl WebhookDao {
     ) -> anyhow::Result<Vec<WebhookRequest>> {
         let mut rows = db
             .query(
-                "SELECT id, webhook_id, method, headers, body, received_at, caller_ip, duration_us FROM webhook_requests WHERE webhook_id = ? ORDER BY received_at DESC LIMIT ?, ?",
+                "SELECT id, webhook_id, method, headers, body, received_at, caller_ip, duration_us, fault_applied FROM webhook_requests WHERE webhook_id = ? ORDER BY received_at DESC LIMIT ?, ?",
                 turso::params![webhook_id, offset, limit],
             )
             .await?;
@@ -262,6 +380,7 @@ impl WebhookDao {
             let received_at = row.get(5)?;
             let caller_ip = row.get(6)?;
             let duration_us: Option<i64> = row.get(7)?;
+            let fault_applied: Option<String> = row.get(8)?;
 
             requests.push(WebhookRequest {
                 id,
@@ -272,6 +391,7 @@ impl WebhookDao {
                 received_at,
                 caller_ip,
                 duration_us: duration_us.map(|d| d as u64),
+                fault_applied,
             });
         }
 
